@@ -1,0 +1,35 @@
+# Antigravity Rules for 6Valley Multi-Vendor E-Commerce Platform
+
+You are working on the 6Valley Multi-Vendor E-Commerce Platform. Please follow these rules and conventions at all times when writing code, making changes, or analyzing this codebase.
+
+## 1. Tech Stack & Framework
+- **Laravel 10.x** with PHP ^8.1.
+- Follow modern Laravel conventions: Use Eloquent ORM, Route model binding, and Form Requests for validation.
+- Do NOT use raw SQL queries unless absolutely necessary for performance optimization.
+- The project uses `nwidart/laravel-modules` for a modular architecture (e.g., Blog module).
+
+## 2. File Organization & Architecture
+- **Controllers**: Keep controllers thin. Move complex business logic to Service classes (`app/Services/`) or Repositories (`app/Repositories/`).
+- **Utility Functions**: Check `app/Utils/` for existing helper functions before writing new ones (e.g., `Helpers.php`, `ImageManager.php`, `ProductManager.php`).
+- **Models**: Place models in `app/Models/`. Ensure `$fillable`, `$casts`, and relationships (`belongsTo`, `hasMany`) are properly defined.
+
+## 3. Theming & Frontend (Aster Theme)
+- The active customer-facing theme is `theme_aster`. All frontend modifications should typically target `resources/themes/theme_aster/`.
+- **Styling**: The project uses Bootstrap 5. Use standard Bootstrap utility classes (`d-flex`, `gap-3`, `text-center`, etc.) rather than custom CSS where possible.
+- **Data Attributes**: Use `data-*` attributes heavily for JavaScript bindings (e.g., `data-action`, `data-bs-toggle="modal"`).
+- **Translations**: Always wrap user-facing text in the `translate('string_key')` helper function. Never hardcode English strings in Blade templates.
+
+## 4. Admin & Vendor Panels
+- Admin views are located in `resources/views/admin-views/`.
+- Vendor views are located in `resources/views/vendor-views/`.
+- Maintain visual consistency with existing admin/vendor layouts. Use `.card`, `.card-body`, and standard form groups.
+
+## 5. Bug Fixes & Refactoring
+- When fixing UI bugs (like the color image upload issue or missing tracking IDs), ensure that the fix is applied conditionally based on business settings (e.g., checking `colour_wise_product_image` via `getWebConfig()`).
+- Always verify if a fix applied to the Admin panel should also be applied to the Vendor dashboard (seller views).
+
+## 6. Documentation
+- For high-level overviews, refer to `pdr.md`, `architecture.md`, and `styling.md`.
+- Track known bugs and pending tasks in `TODO.md`.
+
+*By following these rules, you ensure that the application remains maintainable, secure, and consistent with its existing architecture.*

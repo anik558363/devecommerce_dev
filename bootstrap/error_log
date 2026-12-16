@@ -1,0 +1,8 @@
+[15-Jun-2026 21:10:47 UTC] PHP Fatal error:  Uncaught Error: Class "Illuminate\Foundation\Application" not found in /home/anzarasa/public_html/bootstrap/app.php:14
+Stack trace:
+#0 {main}
+  thrown in /home/anzarasa/public_html/bootstrap/app.php on line 14
+[21-Jun-2026 02:21:14 UTC] PHP Fatal error:  Uncaught Error: Class "Illuminate\Foundation\Application" not found in /home/anzarasa/public_html/bootstrap/app.php:14
+Stack trace:
+#0 {main}
+  thrown in /home/anzarasa/public_html/bootstrap/app.php on line 14
