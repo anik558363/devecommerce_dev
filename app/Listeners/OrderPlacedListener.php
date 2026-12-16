@@ -7,11 +7,16 @@ use App\Traits\EmailTemplateTrait;
 use App\Traits\PushNotificationTrait;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
-class OrderPlacedListener
+class OrderPlacedListener implements ShouldQueue
 {
-    use PushNotificationTrait, EmailTemplateTrait;
+    use InteractsWithQueue, PushNotificationTrait, EmailTemplateTrait;
+
+    public int $tries = 3;
+    public int $timeout = 30;
+    public array $backoff = [10, 60, 180];
 
     /**
      * Create the event listener.
@@ -41,8 +46,11 @@ class OrderPlacedListener
         $data = $event->data;
         try {
             $this->sendingMail(sendMailTo: $email, userType: $data['userType'], templateName: $data['templateName'], data: $data);
-        } catch (\Exception $exception) {
-
+        } catch (\Throwable $exception) {
+            Log::error('OrderPlacedListener mail failed', [
+                'email' => $email,
+                'error' => $exception->getMessage(),
+            ]);
         }
     }
 
@@ -52,5 +60,13 @@ class OrderPlacedListener
         $type = $event->notification->type;
         $order = $event->notification->order;
         $this->sendOrderNotification(key: $key, type: $type, order: $order);
+    }
+
+    public function failed(OrderPlacedEvent $event, \Throwable $exception): void
+    {
+        Log::error('OrderPlacedListener job failed', [
+            'email' => $event->email,
+            'error' => $exception->getMessage(),
+        ]);
     }
 }

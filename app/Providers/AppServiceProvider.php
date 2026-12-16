@@ -26,6 +26,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Schema;
@@ -72,19 +73,42 @@ class AppServiceProvider extends ServiceProvider
         if (!App::runningInConsole()) {
             Paginator::useBootstrap();
 
-            Config::set('addon_admin_routes', $this->getAddonAdminRoutes());
-            Config::set('get_payment_publish_status', $this->getPaymentPublishStatus());
-            Config::set('get_theme_routes', $this->getThemeRoutesArray());
+            Config::set('addon_admin_routes', Cache::remember('app_addon_admin_routes', 1800, fn () => $this->getAddonAdminRoutes()));
+            Config::set('get_payment_publish_status', Cache::remember('app_payment_publish_status', 1800, fn () => $this->getPaymentPublishStatus()));
+            Config::set('get_theme_routes', Cache::remember('app_theme_routes', 1800, fn () => $this->getThemeRoutesArray()));
 
             try {
-                if (Schema::hasTable('business_settings')) {
+                $hasBusinessSettings = Cache::get('schema_has_business_settings');
+                if (!$hasBusinessSettings && Schema::hasTable('business_settings')) {
+                    $hasBusinessSettings = true;
+                    Cache::put('schema_has_business_settings', true, 3600);
+                }
+
+                if ($hasBusinessSettings) {
                     $this->setStorageConnectionEnvironment();
                     $this->cacheInHouseShopInTemporaryStatus();
 
-                    $web = $this->cacheBusinessSettingsTable();
+                    // API requests do not render Blade views; skip View::share storefront queries.
+                    if (Request::is('api/*')) {
+                        \App\Utils\Helpers::currency_load();
+                        Schema::defaultStringLength(191);
+                    } else {
+                        $web = $this->cacheBusinessSettingsTable();
 
                     $firebaseOTPVerification = getWebConfig(name: 'firebase_otp_verification');
                     $firebaseOTPVerificationStatus = (int)($firebaseOTPVerification && $firebaseOTPVerification['status'] && $firebaseOTPVerification['web_api_key']);
+
+                    $hasPublishingHouses = Cache::get('schema_has_publishing_houses');
+                    if (!$hasPublishingHouses && Schema::hasTable('publishing_houses')) {
+                        $hasPublishingHouses = true;
+                        Cache::put('schema_has_publishing_houses', true, 3600);
+                    }
+
+                    $hasAuthors = Cache::get('schema_has_authors');
+                    if (!$hasAuthors && Schema::hasTable('authors')) {
+                        $hasAuthors = true;
+                        Cache::put('schema_has_authors', true, 3600);
+                    }
 
                     $systemColors = getWebConfig('colors');
                     $web_config = [
@@ -109,8 +133,8 @@ class AppServiceProvider extends ServiceProvider
                         'guest_checkout_status' => getWebConfig(name: 'guest_checkout'),
                         'digital_product_setting' => getWebConfig(name:'digital_product'),
                         'language' => getWebConfig(name: 'language'),
-                        'publishing_houses' => Schema::hasTable('publishing_houses') ? ProductManager::getPublishingHouseList() : null,
-                        'digital_product_authors' => Schema::hasTable('authors') ? ProductManager::getProductAuthorList() : null,
+                        'publishing_houses' => $hasPublishingHouses ? Cache::remember('web_config_publishing_houses', 600, fn () => ProductManager::getPublishingHouseList()) : null,
+                        'digital_product_authors' => $hasAuthors ? Cache::remember('web_config_digital_product_authors', 600, fn () => ProductManager::getProductAuthorList()) : null,
                         'firebase_otp_verification' => $firebaseOTPVerification,
                         'firebase_otp_verification_status' => $firebaseOTPVerificationStatus,
                         'meta_description' => substr(strip_tags(str_replace('&nbsp;', ' ', (getWebConfig(name: 'about_us') ?? ''))),0,160),
@@ -118,24 +142,27 @@ class AppServiceProvider extends ServiceProvider
 
                     if ((!Request::is('admin') && !Request::is('admin/*') && !Request::is('seller/*') && !Request::is('vendor/*')) || Request::is('vendor/auth/registration/*')) {
                         $userId = Auth::guard('customer')->user() ? Auth::guard('customer')->id() : 0;
-                        $flashDeal = ProductManager::getPriorityWiseFlashDealsProductsQuery(userId: $userId);
+                        $flashDeal = Cache::remember('web_config_flash_deals_' . $userId, 300, fn () => ProductManager::getPriorityWiseFlashDealsProductsQuery(userId: $userId));
 
-                        $shops = Shop::whereHas('seller', function ($query) {
-                            return $query->approved();
-                        })->take(9)->get();
+                        $shops = Cache::remember('web_config_approved_shops_9', 300, function () {
+                            return Shop::whereHas('seller', function ($query) {
+                                return $query->approved();
+                            })->take(9)->get();
+                        });
 
                         $recaptcha = getWebConfig(name: 'recaptcha');
                         $paymentGatewayPublishedStatus = config('get_payment_publish_status') ?? 0;
 
-                        $paymentGatewaysQuery = Setting::whereIn('settings_type', ['payment_config'])->where('is_active', 1);
-                        if ($paymentGatewayPublishedStatus == 1) {
-                            $paymentsGatewaysList = $paymentGatewaysQuery->select('key_name', 'additional_data')->get();
-                        } else {
-                            $paymentsGatewaysList = $paymentGatewaysQuery->whereIn('key_name', GlobalConstant::DEFAULT_PAYMENT_GATEWAYS)->select('key_name', 'additional_data')->get();
-                        }
+                        $paymentsGatewaysList = Cache::remember('web_config_payment_gateways_' . $paymentGatewayPublishedStatus, 600, function () use ($paymentGatewayPublishedStatus) {
+                            $paymentGatewaysQuery = Setting::whereIn('settings_type', ['payment_config'])->where('is_active', 1);
+                            if ($paymentGatewayPublishedStatus == 1) {
+                                return $paymentGatewaysQuery->select('key_name', 'additional_data')->get();
+                            }
+                            return $paymentGatewaysQuery->whereIn('key_name', GlobalConstant::DEFAULT_PAYMENT_GATEWAYS)->select('key_name', 'additional_data')->get();
+                        });
 
-                        $customerLoginOptions = LoginSetup::where(['key' => 'login_options'])->first()?->value ?? '';
-                        $customerSocialLoginOptions = LoginSetup::where(['key' => 'social_media_for_login'])->first()?->value ?? '';
+                        $customerLoginOptions = Cache::remember('web_config_login_options', 600, fn () => LoginSetup::where(['key' => 'login_options'])->first()?->value ?? '');
+                        $customerSocialLoginOptions = Cache::remember('web_config_social_login_options', 600, fn () => LoginSetup::where(['key' => 'social_media_for_login'])->first()?->value ?? '');
                         $customerSocialLoginOptions = json_decode($customerSocialLoginOptions, true) ?? [];
                         $socialLoginConfigStatus = $this->checkCustomerSocialMediaLoginAbility();
 
@@ -149,27 +176,28 @@ class AppServiceProvider extends ServiceProvider
                                 $socialLoginTextShowStatus = true;
                             }
                         }
-                        $totalDiscountProducts = Product::active()
-                            ->withCount('reviews')
-                            ->where(function ($subQuery) {
-                                return $subQuery->where(function ($query) {
-                                    return $query->where('discount', '!=', 0);
-                                })->orWhere(function ($query) {
-                                    $stockClearanceProductIds = StockClearanceProduct::active()->pluck('product_id')->toArray();
-                                    return $query->whereIn('id', $stockClearanceProductIds);
-                                });
-                            })
-                            ->count();
+                        $totalDiscountProducts = Cache::remember('web_config_total_discount_products', 300, function () {
+                            return Product::active()
+                                ->where(function ($subQuery) {
+                                    return $subQuery->where(function ($query) {
+                                        return $query->where('discount', '!=', 0);
+                                    })->orWhere(function ($query) {
+                                        $stockClearanceProductIds = StockClearanceProduct::active()->pluck('product_id')->toArray();
+                                        return $query->whereIn('id', $stockClearanceProductIds);
+                                    });
+                                })
+                                ->count();
+                        });
 
                         $web_config += [
                             'cookie_setting' => Helpers::get_settings($web, 'cookie_setting'),
                             'announcement' => getWebConfig(name: 'announcement'),
                             'currency_model' => getWebConfig(name: 'currency_model'),
-                            'currencies' => Currency::where(['status' => 1])->get(),
+                            'currencies' => Cache::remember('web_config_active_currencies', 600, fn () => Currency::where(['status' => 1])->get()),
                             'main_categories' => $this->cacheMainCategoriesList(),
                             'priority_wise_brands' => $this->cachePriorityWiseBrandList(),
                             'business_mode' => getWebConfig(name: 'business_mode'),
-                            'social_media' => SocialMedia::where('active_status', 1)->get(),
+                            'social_media' => Cache::remember('web_config_social_media', 600, fn () => SocialMedia::where('active_status', 1)->get()),
                             'ios' => getWebConfig(name: 'download_app_apple_stroe'),
                             'android' => getWebConfig(name: 'download_app_google_stroe'),
                             'refund_policy' => getWebConfig(name: 'refund-policy'),
@@ -222,9 +250,10 @@ class AppServiceProvider extends ServiceProvider
                     // Currency
                     \App\Utils\Helpers::currency_load();
 
-                    View::share(['web_config' => $web_config, 'language' => $language]);
+                        View::share(['web_config' => $web_config, 'language' => $language]);
 
-                    Schema::defaultStringLength(191);
+                        Schema::defaultStringLength(191);
+                    }
                 }
             } catch (\Exception $exception) {
 

@@ -5,6 +5,7 @@ namespace App\Traits;
 use App\Models\NotificationMessage;
 use App\Models\Order;
 use Doctrine\DBAL\Exception\DatabaseDoesNotExist;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 trait PushNotificationTrait
@@ -437,14 +438,22 @@ trait PushNotificationTrait
     {
         try {
             $key = (array)getWebConfig('push_notification_key');
-            if (isset($key['project_id'])) {
-                $url = 'https://fcm.googleapis.com/v1/projects/' . $key['project_id'] . '/messages:send';
-                $headers = [
-                    'Authorization' => 'Bearer ' . $this->getAccessToken($key),
-                    'Content-Type' => 'application/json',
-                ];
+            if (empty($key['project_id'])) {
+                return false;
             }
-            return Http::withHeaders($headers)->post($url, $data);
+
+            $accessToken = $this->getAccessToken($key);
+            if (empty($accessToken)) {
+                return false;
+            }
+
+            $url = 'https://fcm.googleapis.com/v1/projects/' . $key['project_id'] . '/messages:send';
+            $headers = [
+                'Authorization' => 'Bearer ' . $accessToken,
+                'Content-Type' => 'application/json',
+            ];
+
+            return Http::connectTimeout(3)->timeout(5)->withHeaders($headers)->post($url, $data);
         } catch (\Exception $exception) {
             return false;
         }
@@ -452,6 +461,16 @@ trait PushNotificationTrait
 
     protected function getAccessToken($key): string|null
     {
+        if (empty($key['client_email']) || empty($key['private_key'])) {
+            return null;
+        }
+
+        $cacheKey = 'fcm_oauth_access_token_' . md5(($key['project_id'] ?? '') . '|' . $key['client_email']);
+        $cachedToken = Cache::get($cacheKey);
+        if (is_string($cachedToken) && $cachedToken !== '') {
+            return $cachedToken;
+        }
+
         $jwtToken = [
             'iss' => $key['client_email'],
             'scope' => 'https://www.googleapis.com/auth/firebase.messaging',
@@ -462,13 +481,22 @@ trait PushNotificationTrait
         $jwtHeader = base64_encode(json_encode(['alg' => 'RS256', 'typ' => 'JWT']));
         $jwtPayload = base64_encode(json_encode($jwtToken));
         $unsignedJwt = $jwtHeader . '.' . $jwtPayload;
-        openssl_sign($unsignedJwt, $signature, $key['private_key'], OPENSSL_ALGO_SHA256);
+        if (!openssl_sign($unsignedJwt, $signature, $key['private_key'], OPENSSL_ALGO_SHA256)) {
+            return null;
+        }
         $jwt = $unsignedJwt . '.' . base64_encode($signature);
 
-        $response = Http::asForm()->post('https://oauth2.googleapis.com/token', [
+        $response = Http::connectTimeout(3)->timeout(5)->asForm()->post('https://oauth2.googleapis.com/token', [
             'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             'assertion' => $jwt,
         ]);
-        return $response->json('access_token') ?? null;
+
+        $accessToken = $response->successful() ? $response->json('access_token') : null;
+        if (is_string($accessToken) && $accessToken !== '') {
+            Cache::put($cacheKey, $accessToken, now()->addMinutes(50));
+            return $accessToken;
+        }
+
+        return null;
     }
 }
